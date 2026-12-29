@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { X } from "lucide-react";
+import { Check, ImagePlus, X } from "lucide-react";
 import { LocationPicker } from "../components/LocationMap";
+import VenueCard from "../components/VenueCard";
 import { API_URL } from "../config";
 import { authHeader } from "../utils/auth";
 import { SPORTS, sportOption } from "../utils/sports";
@@ -26,7 +27,69 @@ const EMPTY = {
   description: "",
 };
 
-const input = "w-full border p-3 rounded-xl";
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_IMAGE_MB = 5; // kao na serveru (middleware/upload.js)
+
+const input =
+  "w-full border border-gray-300 px-3.5 py-3 rounded-xl outline-none focus:border-green-600 focus:ring-2 focus:ring-green-600/20";
+
+// Dugme za izbor (sport, unutra/napolju); pravo polje je skriveno, pa radi i tastatura
+const choice = (active) =>
+  `flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border-2 font-semibold cursor-pointer transition focus-within:ring-2 focus-within:ring-green-600/40 ${
+    active
+      ? "border-green-600 bg-green-50 text-green-800"
+      : "border-gray-200 text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+  }`;
+
+function Section({ title, children }) {
+  return (
+    <section className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 sm:p-6 space-y-5">
+      <h2 className="text-xl font-bold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Field({ label, optional = false, children }) {
+  const { t } = useTranslation();
+
+  return (
+    <label className="block">
+      <span className="block font-medium mb-1.5">
+        {label}
+        {optional && (
+          <span className="text-sm font-normal text-gray-500"> ({t("venueForm.optional")})</span>
+        )}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function Thumb({ src, cover, label, onRemove }) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-gray-100">
+      <img src={src} alt="" className="w-full h-full object-cover" />
+
+      {cover && (
+        <span className="absolute bottom-2 left-2 text-xs font-semibold px-2 py-0.5 rounded-full bg-black/60 text-white">
+          {t("venueForm.cover")}
+        </span>
+      )}
+
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={label}
+        className="absolute top-1.5 right-1.5 w-8 h-8 rounded-full bg-black/60 hover:bg-red-600 text-white flex items-center justify-center"
+      >
+        <X size={16} />
+      </button>
+    </div>
+  );
+}
 
 // Predlog novog terena (korisnik), dodavanje (admin) i izmena (admin ili vlasnik, /tereni/:id/izmeni)
 function VenueForm() {
@@ -40,7 +103,13 @@ function VenueForm() {
   const [form, setForm] = useState(EMPTY);
   const [position, setPosition] = useState(null);
   const [images, setImages] = useState([]);
+  // Izabrane slike koje još nisu poslate: { file, url } (url je za prikaz)
   const [newFiles, setNewFiles] = useState([]);
+  const [dragging, setDragging] = useState(false);
+  // Posle neuspelog slanja crveno označava šta fali
+  const [showMissing, setShowMissing] = useState(false);
+  const locationRef = useRef(null);
+  const sportsRef = useRef(null);
   const [loaded, setLoaded] = useState(!editing);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -87,15 +156,35 @@ function VenueForm() {
 
   const freeSlots = MAX_IMAGES - images.length;
 
-  const pickFiles = (e) => {
-    const files = [...newFiles, ...e.target.files];
+  const addFiles = (list) => {
+    const isOk = (f) => IMAGE_TYPES.includes(f.type) && f.size <= MAX_IMAGE_MB * 1024 * 1024;
+    const files = [...list];
+    const rejected = files.filter((f) => !isOk(f));
+    const accepted = files.filter(isOk);
+    const room = Math.max(0, freeSlots - newFiles.length);
 
-    if (files.length > freeSlots) {
+    if (rejected.length > 0) {
+      alert(
+        t("venueForm.wrongFile", {
+          size: MAX_IMAGE_MB,
+          names: rejected.map((f) => f.name).join(", "),
+        })
+      );
+    }
+
+    if (accepted.length > room) {
       alert(t("venueForm.aVenueCanHaveAt", { MAX_IMAGES }));
     }
 
-    setNewFiles(files.slice(0, freeSlots));
-    e.target.value = "";
+    setNewFiles([
+      ...newFiles,
+      ...accepted.slice(0, room).map((file) => ({ file, url: URL.createObjectURL(file) })),
+    ]);
+  };
+
+  const removeFile = (item) => {
+    URL.revokeObjectURL(item.url);
+    setNewFiles(newFiles.filter((f) => f !== item));
   };
 
   const deleteImage = async (image) => {
@@ -118,7 +207,7 @@ function VenueForm() {
     if (newFiles.length === 0) return true;
 
     const body = new FormData();
-    newFiles.forEach((file) => body.append("images", file));
+    newFiles.forEach(({ file }) => body.append("images", file));
 
     const res = await fetch(`${API_URL}/api/venues/${venueId}/images`, {
       method: "POST",
@@ -137,13 +226,12 @@ function VenueForm() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!position) {
-      alert(t("venueForm.markTheVenueOnThe"));
-      return;
-    }
-
-    if (form.sports.length === 0) {
-      alert(t("venueForm.pickAtLeastOneSport"));
+    if (!position || form.sports.length === 0) {
+      setShowMissing(true);
+      (position ? sportsRef : locationRef).current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
       return;
     }
 
@@ -188,194 +276,285 @@ function VenueForm() {
 
   const title = editing ? t("common.editVenue") : isAdmin ? t("common.addAVenue") : t("common.suggestAVenue");
 
+  const steps = [
+    [t("venueForm.location"), Boolean(position)],
+    [t("venueForm.address"), form.address.trim().length >= 2],
+    [t("venueForm.name"), form.name.trim().length >= 2],
+    [t("venueForm.oneSport"), form.sports.length > 0],
+  ];
+
+  const preview = {
+    ...form,
+    id: id || 0,
+    name: form.name || t("venueForm.yourVenue"),
+    address: form.address || t("venueForm.address"),
+    price_per_hour: form.price_per_hour === "" ? null : Number(form.price_per_hour),
+    cover_image: images[0]?.path,
+    rating_count: 0,
+    upcoming_matches: 0,
+  };
+
   return (
-    <div className="min-h-screen bg-gray-100 flex justify-center py-4 sm:py-10 px-4">
-      <div className="bg-white p-5 sm:p-8 rounded-2xl shadow-lg w-full max-w-2xl h-fit">
-        <h1 className="text-3xl font-bold mb-2">{title}</h1>
+    <div className="min-h-screen bg-gray-100 py-4 sm:py-10 px-4">
+      <form onSubmit={handleSubmit} className="max-w-6xl mx-auto">
+        <h1 className="text-2xl sm:text-4xl font-bold">{title}</h1>
 
         {!editing && !isAdmin && (
-          <p className="text-gray-600 mb-6">
-            {t("venueForm.theAdminSeesYourSuggestion")}
-          </p>
+          <p className="text-gray-600 mt-2 max-w-2xl">{t("venueForm.theAdminSeesYourSuggestion")}</p>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5 mt-4">
-          <input
-            className={input}
-            placeholder={t("venueForm.nameEGScSunce")}
-            value={form.name}
-            onChange={set("name")}
-            required
-            minLength={2}
-            maxLength={100}
-          />
-
-          <input
-            className={input}
-            placeholder={t("venueForm.address")}
-            value={form.address}
-            onChange={set("address")}
-            required
-            minLength={2}
-            maxLength={200}
-          />
-
-          <LocationPicker value={position} onChange={setPosition} required />
-
-          <div className="grid sm:grid-cols-2 gap-5">
-            <fieldset>
-              <legend className="font-medium mb-2">{t("venueForm.sports")}</legend>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {SPORTS.map(({ value: sport }) => (
-                  <label key={sport} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.sports.includes(sport)}
-                      onChange={() => toggleSport(sport)}
-                      className="w-4 h-4"
-                    />
-                    {sportOption(sport)}
-                  </label>
-                ))}
+        <div className="grid lg:grid-cols-[minmax(0,1fr)_340px] gap-4 sm:gap-6 items-start mt-5 sm:mt-8">
+          <div className="space-y-4 sm:space-y-6 min-w-0">
+            <Section title={t("venueForm.whereIsIt")}>
+              <div ref={locationRef}>
+                <LocationPicker
+                  value={position}
+                  onChange={setPosition}
+                  required
+                  invalid={showMissing && !position}
+                  mapClass="h-72 sm:h-96"
+                  // Već upisanu adresu ne menjamo
+                  onAddress={(address) =>
+                    setForm((f) => (f.address.trim() ? f : { ...f, address: address.slice(0, 200) }))
+                  }
+                />
               </div>
-            </fieldset>
 
-            <fieldset>
-              <legend className="font-medium mb-2">{t("venueForm.where")}</legend>
-              <div className="flex gap-4">
-                {[
-                  [false, t("common.outdoors")],
-                  [true, t("common.indoors")],
-                ].map(([value, label]) => (
-                  <label key={label} className="flex items-center gap-2 cursor-pointer">
+              <Field label={t("venueForm.address")}>
+                <input
+                  className={input}
+                  placeholder={t("venueForm.addressPlaceholder")}
+                  value={form.address}
+                  onChange={set("address")}
+                  required
+                  minLength={2}
+                  maxLength={200}
+                />
+              </Field>
+            </Section>
+
+            <Section title={t("venueForm.aboutTheVenue")}>
+              <Field label={t("venueForm.name")}>
+                <input
+                  className={input}
+                  placeholder={t("venueForm.namePlaceholder")}
+                  value={form.name}
+                  onChange={set("name")}
+                  required
+                  minLength={2}
+                  maxLength={100}
+                />
+              </Field>
+
+              <fieldset ref={sportsRef}>
+                <legend className="font-medium mb-1.5">{t("venueForm.sports")}</legend>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SPORTS.map(({ value: sport }) => (
+                    <label key={sport} className={choice(form.sports.includes(sport))}>
+                      <input
+                        type="checkbox"
+                        checked={form.sports.includes(sport)}
+                        onChange={() => toggleSport(sport)}
+                        className="sr-only"
+                      />
+                      {sportOption(sport)}
+                    </label>
+                  ))}
+                </div>
+                {showMissing && form.sports.length === 0 && (
+                  <p role="alert" className="mt-2 text-sm font-medium text-red-600">
+                    {t("venueForm.pickAtLeastOneSport")}
+                  </p>
+                )}
+              </fieldset>
+
+              <fieldset>
+                <legend className="font-medium mb-1.5">{t("venueForm.where")}</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    [false, t("common.outdoors")],
+                    [true, t("common.indoors")],
+                  ].map(([value, label]) => (
+                    <label key={label} className={choice(form.indoor === value)}>
+                      <input
+                        type="radio"
+                        name="indoor"
+                        checked={form.indoor === value}
+                        onChange={() => setForm({ ...form, indoor: value })}
+                        className="sr-only"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              <div className="grid sm:grid-cols-2 gap-5">
+                <Field label={t("venueForm.surface")} optional>
+                  <select className={`${input} h-[50px]`} value={form.surface} onChange={set("surface")}>
+                    <option value="">{t("venueForm.notSelected")}</option>
+                    {SURFACES.map((s) => (
+                      <option key={s} value={s}>{surfaceLabel(s)}</option>
+                    ))}
+                  </select>
+                </Field>
+
+                <Field label={t("venueForm.approximatePricePerHour")} optional>
+                  <span className="relative block">
                     <input
-                      type="radio"
-                      name="indoor"
-                      checked={form.indoor === value}
-                      onChange={() => setForm({ ...form, indoor: value })}
-                      className="w-4 h-4"
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step="1"
+                      value={form.price_per_hour}
+                      onChange={set("price_per_hour")}
+                      placeholder="2000"
+                      className={`${input} pr-16`}
                     />
-                    {label}
-                  </label>
-                ))}
+                    <span className="absolute inset-y-0 right-3.5 flex items-center text-gray-500 pointer-events-none">
+                      {t("venueForm.rsdH")}
+                    </span>
+                  </span>
+                </Field>
               </div>
-            </fieldset>
+            </Section>
+
+            <Section title={t("venueForm.moreDetails")}>
+              <div className="grid sm:grid-cols-2 gap-5">
+                <Field label={t("venueForm.openingHours")} optional>
+                  <input
+                    className={input}
+                    placeholder={t("venueForm.openingHoursPlaceholder")}
+                    value={form.working_hours}
+                    onChange={set("working_hours")}
+                    maxLength={200}
+                  />
+                </Field>
+
+                <Field label={t("venueForm.phone")} optional>
+                  <input
+                    className={input}
+                    type="tel"
+                    placeholder="06x xxx xxxx"
+                    value={form.phone}
+                    onChange={set("phone")}
+                    maxLength={30}
+                  />
+                </Field>
+              </div>
+
+              <Field label={t("venueForm.description")} optional>
+                <textarea
+                  className={input}
+                  rows={4}
+                  placeholder={t("venueForm.descriptionPlaceholder")}
+                  value={form.description}
+                  onChange={set("description")}
+                  maxLength={2000}
+                />
+              </Field>
+            </Section>
+
+            <Section title={t("venueForm.photos")}>
+              {images.length + newFiles.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {images.map((img, i) => (
+                    <Thumb
+                      key={img.id}
+                      src={imageUrl(img.path)}
+                      cover={i === 0}
+                      label={t("venueForm.deleteImage")}
+                      onRemove={() => deleteImage(img)}
+                    />
+                  ))}
+
+                  {newFiles.map((item, i) => (
+                    <Thumb
+                      key={item.url}
+                      src={item.url}
+                      cover={images.length === 0 && i === 0}
+                      label={t("venueForm.removeImage")}
+                      onRemove={() => removeFile(item)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {newFiles.length < freeSlots && (
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    addFiles(e.dataTransfer.files);
+                  }}
+                  className={`flex flex-col items-center text-center gap-1 px-4 py-8 rounded-2xl border-2 border-dashed cursor-pointer transition focus-within:ring-2 focus-within:ring-green-600/40 ${
+                    dragging ? "border-green-600 bg-green-50" : "border-gray-300 hover:border-green-600 hover:bg-gray-50"
+                  }`}
+                >
+                  <ImagePlus size={32} className="text-green-600 mb-1" />
+                  <span className="font-semibold">{t("venueForm.dropPhotos")}</span>
+                  <span className="text-sm text-gray-500">
+                    {t("venueForm.photoRules", { MAX_IMAGES, size: MAX_IMAGE_MB })}
+                  </span>
+                  <input
+                    type="file"
+                    accept={IMAGE_TYPES.join(",")}
+                    multiple
+                    onChange={(e) => {
+                      addFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              )}
+
+              <p className="text-sm text-gray-500">{t("venueForm.onlyYourOwnPhotosNo")}</p>
+            </Section>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-5">
-            <select className={input} value={form.surface} onChange={set("surface")}>
-              <option value="">{t("venueForm.surfaceOptional")}</option>
-              {SURFACES.map((s) => (
-                <option key={s} value={s}>{surfaceLabel(s)}</option>
-              ))}
-            </select>
-
-            <div className="flex items-center border rounded-xl pr-4 focus-within:ring-2 focus-within:ring-green-600">
-              <input
-                type="number"
-                min="0"
-                max="1000000"
-                step="1"
-                value={form.price_per_hour}
-                onChange={set("price_per_hour")}
-                placeholder={t("venueForm.approximatePricePerHour")}
-                className="w-full p-3 rounded-xl outline-none"
-              />
-              <span className="text-gray-500 whitespace-nowrap">{t("venueForm.rsdH")}</span>
+          {/* Pregled (na velikom ekranu), šta još fali i slanje */}
+          <aside className="space-y-4 lg:sticky lg:top-24">
+            <div className="hidden lg:block">
+              <p className="text-sm font-medium text-gray-600 mb-2">{t("venueForm.preview")}</p>
+              <div inert>
+                <VenueCard venue={preview} coverSrc={images.length === 0 ? newFiles[0]?.url : null} />
+              </div>
             </div>
-          </div>
 
-          <div className="grid sm:grid-cols-2 gap-5">
-            <input
-              className={input}
-              placeholder={t("venueForm.openingHoursEGEvery")}
-              value={form.working_hours}
-              onChange={set("working_hours")}
-              maxLength={200}
-            />
-
-            <input
-              className={input}
-              type="tel"
-              placeholder={t("venueForm.bookingPhoneOptional")}
-              value={form.phone}
-              onChange={set("phone")}
-              maxLength={30}
-            />
-          </div>
-
-          <textarea
-            className={input}
-            rows={4}
-            placeholder={t("venueForm.descriptionLightingChangingRoomsParking")}
-            value={form.description}
-            onChange={set("description")}
-            maxLength={2000}
-          />
-
-          {/* Slike */}
-          <div>
-            <p className="font-medium mb-1">{t("venueForm.imagesUpToJpgPng", { MAX_IMAGES })}</p>
-            <p className="text-sm text-gray-500 mb-2">
-              {t("venueForm.onlyYourOwnPhotosNo")}
-            </p>
-
-            {(images.length > 0 || newFiles.length > 0) && (
-              <div className="flex flex-wrap gap-2 mb-2">
-                {images.map((img) => (
-                  <div key={img.id} className="relative">
-                    <img src={imageUrl(img.path)} alt="" className="w-24 h-16 object-cover rounded-lg" />
-                    <button
-                      type="button"
-                      onClick={() => deleteImage(img)}
-                      aria-label={t("venueForm.deleteImage")}
-                      className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-500 text-white flex items-center justify-center"
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 sm:p-5">
+              <p className="font-bold mb-3">{t("venueForm.required")}</p>
+              <ul className="space-y-2 mb-5">
+                {steps.map(([label, done]) => (
+                  <li key={label} className={`flex items-center gap-2.5 ${done ? "text-gray-900" : "text-gray-500"}`}>
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                        done ? "bg-green-600 text-white" : "border-2 border-gray-300"
+                      }`}
                     >
-                      <X size={14} />
-                    </button>
-                  </div>
+                      {done && <Check size={13} strokeWidth={3} />}
+                    </span>
+                    {label}
+                  </li>
                 ))}
+              </ul>
 
-                {newFiles.map((file, i) => (
-                  <div key={`${file.name}-${i}`} className="relative">
-                    <img
-                      src={URL.createObjectURL(file)}
-                      alt=""
-                      className="w-24 h-16 object-cover rounded-lg opacity-80"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setNewFiles(newFiles.filter((_, j) => j !== i))}
-                      aria-label={t("venueForm.removeImage")}
-                      className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-gray-700 text-white flex items-center justify-center"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {newFiles.length < freeSlots && (
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                multiple
-                onChange={pickFiles}
-                className="text-sm"
-              />
-            )}
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white py-3 rounded-xl font-semibold"
-          >
-            {saving ? t("common.saving") : editing ? t("common.saveChanges") : isAdmin ? t("common.addAVenue") : t("venueForm.sendSuggestion")}
-          </button>
-        </form>
-      </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white py-3 rounded-xl font-semibold"
+              >
+                {saving ? t("common.saving") : editing ? t("common.saveChanges") : isAdmin ? t("common.addAVenue") : t("venueForm.sendSuggestion")}
+              </button>
+            </div>
+          </aside>
+        </div>
+      </form>
     </div>
   );
 }

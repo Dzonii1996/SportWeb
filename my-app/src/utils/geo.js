@@ -39,3 +39,39 @@ export const getMyPosition = () =>
       { enableHighAccuracy: true, timeout: 10000 }
     );
   });
+
+// Kratka adresa iz rezultata pretrage: "Kralja Petra I 12, Kosovska Mitrovica"
+export const shortAddress = (place) => {
+  const a = place.address || {};
+  const street = [a.road, a.house_number].filter(Boolean).join(" ");
+  const town = a.city || a.town || a.village || a.municipality;
+  const parts = [street || place.name, town].filter(Boolean);
+
+  return [...new Set(parts)].join(", ") || place.display_name;
+};
+
+// Pretraga adrese (Nominatim, OpenStreetMap). Javni server dozvoljava najviše
+// jedan zahtev u sekundi i zabranjuje pretragu dok se kuca, pa se poziva
+// samo na dugme ili Enter. Mesta blizu Kosovske Mitrovice imaju prednost.
+export const searchAddress = async (query) => {
+  const [lat, lng] = DEFAULT_CENTER;
+  const params = new URLSearchParams({
+    q: query,
+    format: "jsonv2",
+    addressdetails: 1,
+    limit: 5,
+    viewbox: [lng - 0.5, lat + 0.4, lng + 0.5, lat - 0.4].join(","),
+    "accept-language": i18n.language === "sr" ? "sr-Latn,sr" : i18n.language,
+  });
+
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+
+  if (!res.ok) throw new Error(`Nominatim ${res.status}`);
+
+  return (await res.json()).map((place) => ({
+    id: place.place_id,
+    position: [Number(place.lat), Number(place.lon)],
+    address: shortAddress(place),
+    details: place.display_name,
+  }));
+};
