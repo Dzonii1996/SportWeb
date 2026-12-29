@@ -1,4 +1,4 @@
-import { distanceKm, formatDistance, hasCoords } from "./geo";
+import { distanceKm, formatDistance, hasCoords, shortAddress } from "./geo";
 
 describe("distanceKm", () => {
   test("ista tačka je 0 km", () => {
@@ -36,5 +36,22 @@ describe("hasCoords", () => {
     [null, false],
   ])("%j -> %s", (match, expected) => {
     expect(hasCoords(match)).toBe(expected);
+  });
+});
+
+describe("shortAddress", () => {
+  test("ulica, broj i mesto", () => {
+    expect(
+      shortAddress({ address: { road: "Kralja Petra I", house_number: "12", city: "Kosovska Mitrovica" } })
+    ).toBe("Kralja Petra I 12, Kosovska Mitrovica");
+  });
+
+  test("bez ulice koristi naziv mesta, bez ponavljanja", () => {
+    expect(shortAddress({ name: "Stadion", address: { town: "Zvečan" } })).toBe("Stadion, Zvečan");
+    expect(shortAddress({ name: "Zvečan", address: { town: "Zvečan" } })).toBe("Zvečan");
+  });
+
+  test("bez podataka vraća pun opis", () => {
+    expect(shortAddress({ display_name: "Neko mesto" })).toBe("Neko mesto");
   });
 });

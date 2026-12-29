@@ -7,9 +7,11 @@ import { RatingBadge } from "./Stars";
 import { useTranslation } from "react-i18next";
 import { surfaceLabel } from "../i18n";
 
-// Kartica terena na listi; izgled prati MatchCard
-function VenueCard({ venue, distance = null }) {
+// Kartica terena na listi; izgled prati MatchCard.
+// coverSrc: slika koja još nije na serveru (pregled u formi za teren)
+function VenueCard({ venue, distance = null, coverSrc = null }) {
   const { t } = useTranslation();
+  const cover = coverSrc || (venue.cover_image && imageUrl(venue.cover_image));
 
   return (
     <Link
@@ -18,9 +20,9 @@ function VenueCard({ venue, distance = null }) {
     >
       {/* Zaglavlje: naslovna slika ili gradijent */}
       <div className="relative h-36 bg-gradient-to-br from-green-600 to-emerald-500 text-white">
-        {venue.cover_image && (
+        {cover && (
           <img
-            src={imageUrl(venue.cover_image)}
+            src={cover}
             alt={venue.name}
             className="absolute inset-0 w-full h-full object-cover"
           />
